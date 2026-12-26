@@ -1,0 +1,36 @@
+rules_version = '2';
+// Clients NEVER write. Every mutation goes through the API (Admin SDK bypasses these rules).
+// Reads require the custom claim AND the stored profile to agree, so demoted or disabled
+// users lose access immediately rather than when their ID token expires.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function profile() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function active(role) {
+      return signedIn()
+        && request.auth.token.role == role
+        && profile().role == role
+        && profile().disabled == false;
+    }
+    function isAdmin() { return active('admin'); }
+    function isStaff() { return active('staff') || isAdmin(); }
+    function ownsIfActive() {
+      return signedIn() && resource.data.uid == request.auth.uid && profile().disabled == false;
+    }
+
+    match /users/{uid} {
+      allow read: if (signedIn() && request.auth.uid == uid) || isAdmin();
+    }
+    match /products/{id} { allow read: if true; }
+    match /orders/{id} { allow read: if ownsIfActive() || isStaff(); }
+    match /claims/{id} { allow read: if ownsIfActive() || isAdmin(); }
+    match /ledger_entries/{id} { allow read: if ownsIfActive() || isAdmin(); }
+
+    match /order_costs/{id} { allow read: if isAdmin(); }
+    match /product_costs/{id} { allow read: if isAdmin(); }
+    match /audit_logs/{id} { allow read: if isAdmin(); }
+    match /system_config/{id} { allow read: if isAdmin(); }
+
+    // idempotency, payment_events, product_overrides: server only (no match => denied).
+  }
+}
